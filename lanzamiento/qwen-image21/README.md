@@ -1,6 +1,6 @@
 # Qwen Image 2.1 personal · 1.0.0
 
-API HTTPS, manager CPU y motor L4 independientes de Krea2. Generación base y edición con hasta 10 imágenes. Conserva el volumen `qwen-image21-vol`, LoRAs, R2, metadatos en PNG, historial, idempotencia, logging por etapas y progreso en vivo. La GPU termina después de cada trabajo; no hay ventana caliente extendida.
+API HTTPS, manager CPU y motor L4/L40S independientes de Krea2. Generación base y edición con hasta 10 imágenes. Conserva el volumen `qwen-image21-vol`, LoRAs, R2, metadatos en PNG, historial, idempotencia, logging por etapas y progreso en vivo. La GPU termina después de cada trabajo; no hay ventana caliente extendida.
 
 ## Playground
 

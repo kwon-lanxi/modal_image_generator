@@ -7,6 +7,7 @@ import json
 import os
 import copy
 import time
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -30,25 +31,28 @@ def output_paths(job_id: str, mode: str, created: datetime, seed: int) -> tuple[
 class R2Store:
     def __init__(self):
         self.client = None
+        self._client_lock = threading.Lock()
 
-    def upload(self, raw: bytes, image: Path, metadata: dict) -> dict:
+    def _get_client(self):
         import boto3
         from botocore.config import Config
+        account=os.environ.get("R2_ACCOUNT_ID","")
+        access=os.environ.get("R2_ACCESS_KEY_ID","")
+        secret=os.environ.get("R2_SECRET_ACCESS_KEY","")
+        if not all((account,access,secret)):return None
+        with self._client_lock:
+            if self.client is None:
+                self.client=boto3.client(
+                    "s3",endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+                    aws_access_key_id=access,aws_secret_access_key=secret,region_name="auto",
+                    config=Config(connect_timeout=10,read_timeout=60,retries={"max_attempts":2}))
+        return self.client
 
-        account = os.environ.get("R2_ACCOUNT_ID", "")
-        access = os.environ.get("R2_ACCESS_KEY_ID", "")
-        secret = os.environ.get("R2_SECRET_ACCESS_KEY", "")
-        if not all((account, access, secret)):
-            return {"status": "failed", "error": "R2_CREDENTIALS_MISSING"}
+    def upload(self, raw: bytes, image: Path, metadata: dict) -> dict:
         settings = config.r2_settings()
         key = metadata["r2"]["key"]
         try:
-            if self.client is None:
-                self.client = boto3.client(
-                    "s3", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
-                    aws_access_key_id=access, aws_secret_access_key=secret, region_name="auto",
-                    config=Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 2}),
-                )
+            if self._get_client() is None:return {"status":"failed","error":"R2_CREDENTIALS_MISSING"}
             self.client.put_object(
                 Bucket=settings["bucket"], Key=key, Body=raw,
                 ContentType="image/jpeg" if image.suffix == ".jpg" else "image/png",
@@ -65,8 +69,25 @@ class R2Store:
         public = settings["public_base"]
         return {"status": "uploaded", "url": f"{public}/{key}" if public else None}
 
+    def upload_manifest(self, key, document):
+        try:
+            if self._get_client() is None:return {"status":"failed","error":"R2_CREDENTIALS_MISSING"}
+            self.client.put_object(Bucket=config.r2_settings()["bucket"], Key=key,
+                Body=json.dumps(document,ensure_ascii=False).encode(),ContentType="application/json")
+            public=config.r2_settings()["public_base"]
+            return {"status":"uploaded","url":f"{public}/{key}" if public else None}
+        except Exception as exc:return {"status":"failed","error":type(exc).__name__}
 
-def save_result(result: dict, request: dict, job_id: str, log, commit, r2: R2Store) -> dict:
+    def update_metadata(self, metadata):
+        try:
+            if self._get_client() is None:return {"status":"failed","error":"R2_CREDENTIALS_MISSING"}
+            self.client.put_object(Bucket=config.r2_settings()["bucket"],Key=metadata["r2"]["key"]+".json",
+                                   Body=json.dumps(metadata,ensure_ascii=False).encode(),ContentType="application/json")
+            return {"status":"uploaded"}
+        except Exception as exc:return {"status":"failed","error":type(exc).__name__}
+
+
+def stage_result(result: dict, request: dict, job_id: str) -> dict:
     finished = datetime.fromisoformat(result["metadata"].get(
         "generation_finished_at_utc", datetime.now(timezone.utc).isoformat()))
     zone = os.getenv("MOSS_TIMEZONE", "America/Argentina/Buenos_Aires")
@@ -99,25 +120,62 @@ def save_result(result: dict, request: dict, job_id: str, log, commit, r2: R2Sto
     encoding_seconds = round(time.perf_counter() - started, 4)
     digest = hashlib.sha256(raw).hexdigest()
     day = metadata["created_at_utc"][:10].replace("-", "/")
+    lote=request.get("_lote")
+    if lote:
+        import re
+        if not re.fullmatch(r"[a-z0-9-]+/lotes/\d{2}-\d{2}-\d{4}_[0-9a-f]{12}",lote["prefix"]):
+            raise ValueError("Prefijo de lote inválido")
+        metadata["lote"]=copy.deepcopy(lote)
     metadata.update(filename=image.name, sha256=digest, size_bytes=len(raw),
-                    r2={"status": "pending", "key": f"moss/{day}/{image.name}"})
+                    r2={"status": "pending", "key": (f"{lote['prefix']}/{image.name}" if lote else f"moss/{day}/{image.name}")})
     metadata["delivery"] = {"encoding_seconds": encoding_seconds,
                             "note": "Las métricas de entrega y hash se añaden al manifiesto después de codificar"}
     atomic_write(image, raw)
     write_json(sidecar, metadata)
-    # A recoverable Volume copy is committed BEFORE attempting the external upload.
-    commit()
-    log.event("output.volume.saved", filename=image.name, bytes=len(raw), sha256=digest)
-    upload = r2.upload(raw, image, metadata)
-    metadata["r2"].update(upload)
-    write_json(sidecar, metadata)
-    commit()
-    log.event("output.r2." + upload["status"], filename=image.name, error=upload.get("error"))
-    ready = response(metadata)
-    log.event("output.ready", filename=image.name, image_url=ready["images"][0]["url"],
-              volume_url=ready["images"][0]["volume_url"],
-              metadata_url=ready["images"][0]["metadata_url"])
-    return response(metadata, raw if request["return_base64"] else None)
+    from .delivery_preview import encode as encode_preview
+    began=time.perf_counter()
+    thumb, dimensions=encode_preview(result,metadata)
+    preview_file="_previews/"+image.stem+".jpg"
+    preview_path=config.MAIN/"outputs"/preview_file
+    atomic_write(preview_path,thumb)
+    prefix=metadata["r2"]["key"].rsplit("/",1)[0]
+    metadata["preview"]={"filename":preview_file,"width":dimensions[0],"height":dimensions[1],
+                         "sha256":hashlib.sha256(thumb).hexdigest(),"size_bytes":len(thumb),
+                         "r2":{"status":"pending","key":prefix+"/previews/"+preview_path.name}}
+    metadata["delivery"]["thumbnail_seconds"]=round(time.perf_counter()-began,4)
+    write_json(sidecar,metadata)
+    return {"image":image,"sidecar":sidecar,"metadata":metadata}
+
+
+def save_result(result: dict, request: dict, job_id: str, log, commit, r2: R2Store) -> dict:
+    from .persistence import save_outputs
+    directory=config.MAIN/"_release"/"jobs"/job_id
+    return save_outputs(result,request,job_id,log,commit,r2,directory)
+
+
+def retry_result(image, r2):
+    """Retry originals and delivery previews from Volume, without generation."""
+    metadata=json.loads(image.with_suffix(".json").read_text(encoding="utf-8"))
+    raw=image.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=metadata["sha256"]:
+        raise ValueError("El original guardado cambió")
+    metadata["r2"].update(r2.upload(raw,image,metadata))
+    preview=metadata.get("preview")
+    if preview:
+        path=safe_relative(config.MAIN/"outputs",preview["filename"])
+        data=path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=preview["sha256"]:
+            raise ValueError("La miniatura guardada cambió")
+        preview_meta={**metadata,"filename":path.name,"original_filename":metadata["filename"],
+                      "width":preview["width"],"height":preview["height"],
+                      "sha256":preview["sha256"],"r2":dict(preview["r2"])}
+        preview_meta.pop("preview",None)
+        preview["r2"].update(r2.upload(data,path,preview_meta))
+    if metadata["r2"].get("status")=="uploaded" and hasattr(r2,"update_metadata"):
+        metadata["r2"]["metadata_status"]="uploaded"
+        metadata["r2"]["metadata_status"]=r2.update_metadata(metadata)["status"]
+    write_json(image.with_suffix(".json"),metadata)
+    return response(metadata)
 
 
 def response(metadata: dict, raw: bytes | None = None) -> dict:
@@ -129,6 +187,12 @@ def response(metadata: dict, raw: bytes | None = None) -> dict:
     image["r2"] = metadata["r2"]
     image["mime_type"] = "image/jpeg" if metadata["filename"].endswith(".jpg") else "image/png"
     image["metadata_url"] = f"/serve_image?filename={Path(metadata['filename']).stem}.json"
+    if metadata.get("preview"):
+        from urllib.parse import quote
+        preview=copy.deepcopy(metadata["preview"])
+        preview["volume_url"]="/serve_image?filename="+quote(preview["filename"],safe="")
+        preview["url"]=preview["r2"].get("url") or preview["volume_url"]
+        image["preview"]=preview
     if raw is not None:
         image["base64"] = base64.b64encode(raw).decode("ascii")
     return {"success": True, "seed": metadata["request"]["seed"], "task_id": metadata["job_id"],
@@ -136,7 +200,9 @@ def response(metadata: dict, raw: bytes | None = None) -> dict:
             "images": [image], "timing": metadata["timing"], "metadata": metadata,
             "pricing": metadata.get("pricing"), "created_at": metadata["created_at"],
             "created_at_utc": metadata.get("created_at_utc"), "timezone": metadata.get("timezone"),
-            "warnings": [] if metadata["r2"]["status"] == "uploaded" else ["R2 pendiente; copia guardada en Volume"]}
+            "warnings": ([] if metadata["r2"]["status"] == "uploaded" else ["R2 pendiente; copia guardada en Volume"])
+                        + (["Miniatura R2 pendiente; disponible en Volume"] if metadata.get("preview",{}).get("r2",{}).get("status") not in (None,"uploaded") else [])
+                        + (["Metadatos R2 pendientes; copia guardada en Volume"] if metadata["r2"].get("metadata_status")=="failed" else [])}
 
 
 def read_output(filename: str) -> tuple[bytes, str]:

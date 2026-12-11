@@ -39,6 +39,9 @@ def with_app_sources(image):
         .add_local_file(str(HERE / "krea_gpu.py"), "/root/krea_gpu.py", copy=True)
         .add_local_file(str(HERE / "telegram_bot.py"), "/root/telegram_bot.py", copy=True)
         .add_local_file(str(HERE / "tg_logic.py"), "/root/tg_logic.py", copy=True)
+        .add_local_file(str(HERE.parent / "shared_lote_input.py"), "/root/shared_lote_input.py", copy=True)
+        .add_local_file(str(HERE.parent / "shared_lote_runtime.py"), "/root/shared_lote_runtime.py", copy=True)
+        .add_local_file(str(HERE.parent / "shared_lote_telegram.py"), "/root/shared_lote_telegram.py", copy=True)
         .add_local_file(str(HERE.parent / "shared_model_conversion.py"), "/root/shared_model_conversion.py", copy=True))
 
 
@@ -69,24 +72,25 @@ class CPUWriter:
 
         self.telegram_context = None
 
-        def generate(settings, request, job_id, assets, loras):
-            configuration = json.dumps(settings, sort_keys=True, separators=(",", ":"))
-            if self.telegram_context is None:
-                return KreaGPU(configuration=configuration).generate.remote(request, job_id, assets, loras)
-            from telegram_bot import notify_progress
-            call = KreaGPU(configuration=configuration).generate.spawn(request, job_id, assets, loras)
-            while True:
-                try:
-                    return call.get(timeout=2)
-                except TimeoutError:
-                    try:
-                        event = progress_store.get(job_id, None) or {"stage":"gpu_call"}
-                        notify_progress(self.telegram_context, event)
-                    except Exception as exc:
-                        print(json.dumps({"event":"telegram.progress.failed","error":type(exc).__name__}))
+        def generate(settings,request,job_id,assets,loras):
+            from krea_service.dispatch import generation_call
+            notify=None
+            if self.telegram_context is not None:
+                from telegram_bot import notify_progress
+                notify=lambda event:notify_progress(self.telegram_context,event)
+            return generation_call(KreaGPU,settings,request,job_id,assets,loras,commit_volumes,notify,progress_store)
 
         from krea_service.progress import publisher
-        self.backend = Backend(commit_volumes, generate, progress_sink=publisher(progress_store))
+        def generate_lote(settings,tasks,job_id):
+            from shared_lote_runtime import dispatch_lote
+            notify=None
+            if self.telegram_context is not None:
+                from telegram_bot import notify_progress
+                notify=lambda event:notify_progress(self.telegram_context,event)
+            return dispatch_lote(KreaGPU,settings,tasks,job_id,commit_volumes,config,notify,progress_store)
+
+        self.backend = Backend(commit_volumes, generate, progress_sink=publisher(progress_store), generate_lote=generate_lote)
+        self.backend.reload = main_volume.reload
 
     @modal.method()
     def execute(self, operation: str, payload: dict, request_id: str):
@@ -156,6 +160,10 @@ class CPUWriter:
         try:
             main_volume.reload()
             lora_volume.reload()
+            if operation == "lote":
+                from krea_service.files import write_json
+                write_json(config.MAIN/"_release/jobs"/request_id/"lote_bot.json", {"bot_key":bot_key})
+                commit_volumes()
             result = self.execute_with_download_progress(operation, payload, request_id)
             self.invalidate_catalog(operation)
             self.sync_model_aliases(operation, payload, result)
@@ -164,12 +172,31 @@ class CPUWriter:
                 if len(result.get("images",[]))==1 and should_upload(result,self.telegram_context):
                     from krea_service.storage import read_output
                     raw = read_output(result["images"][0]["filename"])[0]
-                notify_complete(bot_key, result, raw)
+                previews={}
+                if len(result.get("images",[]))>1:
+                    from krea_service.storage import read_output
+                    for image in result["images"]:
+                        if image.get("preview",{}).get("filename"):
+                            try:previews[image["filename"]]=read_output(image["preview"]["filename"])[0]
+                            except (FileNotFoundError,ValueError):pass  # Delivery can rebuild a missing preview from the original.
+                notify_complete(bot_key, result, raw, previews=previews)
             except Exception as exc:
                 print(json.dumps({"event":"telegram.delivery.failed","job_id":request_id,"error":type(exc).__name__,"error_kind":getattr(exc,"kind",None),"telegram_code":getattr(exc,"code",None),"ambiguous":getattr(exc,"ambiguous",None)}))
             return result
         finally:
             self.telegram_context = None
+
+
+@app.cls(image=CPU_IMAGE, cpu=1, memory=(1024,8192), volumes={str(config.MAIN): main_volume},
+         secrets=[r2_secret, modal.Secret.from_name("tg-token-image")],
+         max_containers=1, min_containers=0, scaledown_window=2, timeout=900, retries=0)
+@modal.concurrent(max_inputs=1)
+class LoteSink:
+    @modal.method()
+    def persist(self, parent_id: str, index: int, task: dict, generated: dict):
+        from shared_lote_runtime import persist_prompt
+        main_volume.reload()
+        return persist_prompt("krea_service",parent_id,index,task,generated,main_volume.commit,progress_store)
 
 
 @app.cls(image=CPU_IMAGE, cpu=0.25, memory=512, volumes=ro,

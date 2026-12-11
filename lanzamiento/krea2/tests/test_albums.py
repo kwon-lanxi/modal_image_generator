@@ -101,4 +101,4 @@ def test_progress_preserves_assigned_gpu_across_events_and_cpu_handoff():
     cpu=publisher(store)
     cpu({"job_id":"x","event":"stage.start","stage":"persist_and_upload"})
     assert "NVIDIA H100" in progress_text(store.data["x"])
-    assert "pendiente de asignaciÃ³n" in progress_text({"stage":"gpu_call"})
+    assert "pendiente de asignación" in progress_text({"stage":"gpu_call"})

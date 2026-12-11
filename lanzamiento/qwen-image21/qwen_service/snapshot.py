@@ -6,12 +6,14 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def timed(event):
+def timed(event, observations=None):
     started=time.perf_counter()
     try:
         yield
     finally:
-        print(json.dumps({"event":event,"seconds":round(time.perf_counter()-started,4)}))
+        seconds=round(time.perf_counter()-started,4)
+        if observations is not None:observations[event]=seconds
+        print(json.dumps({"event":event,"seconds":seconds}))
 
 
 def memory_stats():

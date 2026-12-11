@@ -117,7 +117,7 @@ def api(method,path,**kwargs):
     if path=="/outputs":return Result(reader.read.remote("outputs",{"limit":int(query.get("limit",[100])[0])}))
     if path=="/serve_image":
         data=reader.read.remote("file",{"filename":query["filename"][0]})
-        return Result(content=data["bytes"],mime="application/json" if data["suffix"]==".json" else "image/png")
+        return Result(content=data["bytes"],mime={".json":"application/json",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp":"image/webp"}.get(data["suffix"],"image/png"))
     if path.startswith("/records/"):
         jobid=path.split("/")[2]
         if path.endswith("/progress"):
@@ -284,7 +284,12 @@ def handle(update):
         elif action=="drop" and job["status"]=="draft":
             job["status"]="discarded";state("put","job:"+key,job)
             cleanup(job)
-        elif action in {"repeat","vary"} and job["status"] in {"done","delivery_unknown"}:
+        elif action in {"repeat","vary"} and (job["status"] in {"done","delivery_unknown"} or (job.get("operation")=="lote" and job["status"]=="needs_review")):
+            if job.get("operation")=="lote" or job.get("result",{}).get("lote"):
+                import sys
+                from shared_lote_telegram import repeat_lote
+                repeat_lote(sys.modules[__name__],job,action=="repeat")
+                return
             recipe=dict(job["recipe"])
             if action=="repeat":
                 result=job.get("result",{})
@@ -302,6 +307,11 @@ def handle(update):
             job["status"]="result";state("put","job:"+key,job)
         return
     msg=update.get("message",{});chat=msg["chat"]["id"];text=msg.get("text","")
+    from shared_lote_telegram import accept_message
+    import sys
+    from moss_tg_logic import parse_prompt
+    from moss_service import contracts
+    if accept_message(sys.modules[__name__],msg,parse_prompt,contracts):return
     first=text.split(maxsplit=1)[0] if text.strip() else ""
     command=first.split("@",1)[0].lower() if first.startswith("/") else ""
     if command:text=command+(" "+text.split(maxsplit=1)[1] if len(text.split(maxsplit=1))>1 else "")
@@ -310,6 +320,8 @@ def handle(update):
     if command=="/start":
         try:tg("setChatMenuButton",chat_id=chat,menu_button={"type":"web_app","text":"Biblioteca","web_app":{"url":PUBLIC_URL+"/mini"}})
         except RuntimeError:pass
+    if command=="/lotes":
+        send(chat,"Enviá un JSON con prompts/configs/loras, un archivo .json o /lote ENLACE. Los alias son los de este bot. Máximo 20 prompts y 64 imágenes.");return
     if command in {"/start","/help","/loras"}:
         send(chat,"MOSS personal\nPrompt !alias:0.8 --size 9:16 --n 4\n--neg \"texto negativo\" (requiere CFG > 1)\n--turbo DMD2 (8 pasos) · --turbo12 (12 pasos) · --superturbo (4 pasos; sin --neg)\n--profile sft/base · --model alias_o_ID\n--convertir_modelo --model alias --fp8-scaled (o --fp8-mixed)\nLos alias de modelos se configuran en Modelos.\nProporciones: 1:1 · 16:9 · 9:16 · 4:3 · 3:4 · 3:2 · 2:3\n-w 896 -h 1152 --seed 42 --steps 8 --cfg 1\n/descargar ENLACE nombre\n/descargar_modelo ENLACE nombre\nLas LoRAs se editan en Biblioteca; los checkpoints, en Modelos. Cada generación pide confirmación.\n/turbo lista los aceleradores nuevos. --upscarler x2/x4\n--size 1:1 2mp · default 1.5 MP reales\n--sample heun --scheduler beta (alias: --sampler / --screluder)",library())
         return
@@ -381,17 +393,17 @@ def notify_progress(job,event):
         job["last_edit"]=now
 
 
-def notify_complete(key,result,raw=None):
+def notify_complete(key,result,raw=None,previews=None):
     job=state("get","job:"+key)
     if not job:return
     job.update(status="result",result=result);state("put","job:"+key,job)
-    deliver(key,job,raw)
+    deliver(key,job,raw,previews=previews)
 
 
 ALBUM_IMAGE_LIMIT_BYTES=5_000_000
 
 
-def deliver_album(key,job):
+def deliver_album(key,job,previews=None):
     """Photo gallery; originals, metadata and recipes remain in Volume/R2."""
     from urllib.parse import quote
     result=job["result"]
@@ -406,6 +418,20 @@ def deliver_album(key,job):
         from PIL import Image, ImageOps
         def prepare(image):
             started=time.perf_counter()
+            preview=image.get("preview") or {}
+            if preview.get("filename"):
+                try:
+                    import hashlib
+                    cached_raw=(previews or {}).get(image["filename"])
+                    if cached_raw is None:
+                        cached_raw=api("GET","/serve_image?filename="+quote(preview["filename"],safe="")).content
+                    if not cached_raw.startswith(b"\xff\xd8") or hashlib.sha256(cached_raw).hexdigest()!=preview.get("sha256"):
+                        raise ValueError("Invalid cached preview")
+                    print(json.dumps({"event":"telegram.album.prepare","cached_preview":True,
+                                      "upload_bytes":len(cached_raw),"seconds":round(time.perf_counter()-started,3)}))
+                    return cached_raw
+                except Exception as exc:
+                    print(json.dumps({"event":"telegram.preview.fallback","error":type(exc).__name__}))
             raw=api("GET","/serve_image?filename="+quote(image["filename"],safe="")).content
             with Image.open(BytesIO(raw)) as original:
                 photo=ImageOps.exif_transpose(original).convert("RGB")
@@ -426,7 +452,7 @@ def deliver_album(key,job):
             files[name]=(Path(image["filename"]).stem+".jpg",prepared[index],"image/jpeg")
             source="attach://"+name
         item={"type":"photo","media":source}
-        if index==0:item["caption"]="\n".join(seeds)
+        if index==0:item["caption"]=((job["lote_label"]+"\n") if job.get("lote_label") else "")+"\n".join(seeds)
         media.append(item)
     args={"chat_id":job["chat"],"media":media}
     if files:args["_files"]=files
@@ -460,14 +486,18 @@ def deliver_album(key,job):
     return True
 
 
-def deliver(key,job,raw=None):
+def deliver(key,job,raw=None,previews=None):
     result=job["result"]
+    if result.get("lote"):
+        import sys
+        from shared_lote_telegram import finish_lote
+        return finish_lote(sys.modules[__name__],key,job)
     if len(result.get("images",[]))>1:
         if job.get("status")=="delivery_unknown":
             raise RuntimeError("Consultar entrega pendiente del álbum antes de reenviar")
         # Older partial deliveries must continue individually, avoiding duplicates.
         partial=any(state("get","job:"+key+"_"+str(i)) for i in range(len(result["images"])))
-        if not partial and deliver_album(key,job):
+        if not partial and deliver_album(key,job,previews=previews):
             return
         for index,image in enumerate(result["images"]):
             child_key=key+"_"+str(index)
@@ -521,6 +551,8 @@ def deliver(key,job,raw=None):
                     job["delivery_method"]="gallery_notice"
             else:
                 args={"chat_id":job["chat"],"caption":str(result.get("seed_string",result.get("seed"))),"reply_markup":markup}
+                if job.get("lote_label"):
+                    args["caption"]=job["lote_label"]+"\n"+args["caption"]
                 if job.get("source_message_id"):
                     args["reply_parameters"]={"message_id":job["source_message_id"],"allow_sending_without_reply":True}
                 if file_id:args["document"]=file_id
@@ -641,7 +673,7 @@ def telegram_web():
         auth(request);raw=await request.body()
         if len(raw)>4096:raise HTTPException(413)
         data=json.loads(raw);name=data.get("alias","");weight=float(data.get("weight",.8))
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}",name) or not math.isfinite(weight) or abs(weight)>2:raise HTTPException(400,"Alias/peso inválido")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}",name) or not math.isfinite(weight) or abs(weight)>1000:raise HTTPException(400,"Alias/peso inválido")
         entries=await __import__('asyncio').to_thread(lora_catalog)
         if data.get("id") not in {x["id"] for x in entries}:raise HTTPException(400,"Archivo no encontrado")
         # Serialized read/merge happens inside State (not in concurrent HTTP handlers).
@@ -781,3 +813,7 @@ def register(app,image):
 
 def telegram_credentials_ready():
     return {"token_present":bool(os.environ.get("TELEGRAM_MOSS_BOT_TOKEN"))}
+
+
+def bot_token():
+    return os.environ["TELEGRAM_MOSS_BOT_TOKEN"]

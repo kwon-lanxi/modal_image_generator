@@ -78,11 +78,15 @@ def create_api(submit, poll, read, progress=None):
                 "status_url": f"/jobs/{call_id}", "record_url": f"/records/{request_id}"}
 
     def absolute_urls(result: dict, request: Request):
-        # Keep protected relative URLs valid when R2 has no public domain.
-        for image in result.get("images", []):
-            for key in ("url", "volume_url", "metadata_url"):
-                if image.get(key, "").startswith("/"):
-                    image[key] = str(request.base_url).rstrip("/") + image[key]
+        def visit(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key in {"url", "volume_url", "metadata_url"} and isinstance(item,str) and item.startswith("/"):
+                        value[key]=str(request.base_url).rstrip("/")+item
+                    else:visit(item)
+            elif isinstance(value,list):
+                for item in value:visit(item)
+        visit(result)
         return result
 
     @app.get("/healthz")
@@ -135,9 +139,13 @@ def create_api(submit, poll, read, progress=None):
     async def jobs(request: Request):
         payload = await body(request)
         operation = payload.pop("operation", "generate")
-        if operation not in {"generate", "preview"}:
-            raise HTTPException(400, "operation debe ser generate o preview")
+        if operation not in {"generate", "preview", "lote"}:
+            raise HTTPException(400, "operation debe ser generate, preview o lote")
         return JSONResponse(await enqueue(request, operation, payload), status_code=202)
+
+    @app.post("/lotes")
+    async def lotes(request: Request):
+        return JSONResponse(await enqueue(request, "lote", await body(request)), status_code=202)
 
     @app.get("/jobs/{call_id}")
     async def job(call_id: str, request: Request):
@@ -210,11 +218,12 @@ def create_api(submit, poll, read, progress=None):
     @app.post("/download")
     @app.post("/download/batch")
     @app.post("/models/delete")
+    @app.post("/lotes/retry-upload")
     @app.post("/outputs/retry-upload")
     @app.post("/assets/prepare")
     @app.post("/models/convert-fp8")
     async def mutate(request: Request):
-        operations = {"/download": "download", "/download/batch": "download_batch",
+        operations = {"/lotes/retry-upload": "retry_lote_upload", "/download": "download", "/download/batch": "download_batch",
                       "/models/delete": "delete_models", "/outputs/retry-upload": "retry_upload",
                       "/assets/prepare": "bootstrap", "/models/convert-fp8": "convert_fp8"}
         return JSONResponse(await enqueue(request, operations[request.url.path], await body(request)), status_code=202)

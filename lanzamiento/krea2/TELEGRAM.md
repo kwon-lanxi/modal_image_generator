@@ -175,3 +175,8 @@ Los metadatos de originales PNG/JSON y R2 guardan los campos `variance*` de la s
 API: mismos nombres con guiones bajos (`variance_protect`, `variance_schedule`, etc.); `GET /sampling-options` devuelve opciones sin iniciar GPU. El playground incluye controles. El adaptador carga de forma diferida el módulo upstream, sin inicializar la UI ni escanear custom_nodes.
 
 Fuente fijada: https://github.com/RamonGuthrie/ComfyUI-RBG-SmartSeedVariance/tree/187da1cbfd80a116cc13389ef22b9978ad01783b . Código upstream sin cambios en `krea_service/vendor/smart_seed_variance.py`; licencia GPL-3.0-or-later y atribución en la misma carpeta. El adaptador local está en `krea_service/variance.py`.
+
+
+## Lotes JSON
+
+Pegá un JSON con `prompts`/`configs`/`loras`, adjuntá un `.json` o enviá `/lote ENLACE`. Usa los alias de este bot, conserva una sola instancia GPU para todos los prompts y entrega por prompt. Semillas aleatorias independientes por imagen. Ver [formato, R2, límites y API](../JSON_LOTES.md).

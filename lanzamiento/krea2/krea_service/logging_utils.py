@@ -59,6 +59,7 @@ class JobLog:
         self.job_id, self.path, self.log = job_id, path, logger(component)
         self.sink = sink
         self.records = []
+        self.sink_seconds=0.;self.sink_calls=0
 
     def event(self, name: str, *, level=logging.INFO, **fields):
         safe = {k: v for k, v in fields.items() if k not in {
@@ -70,10 +71,12 @@ class JobLog:
                 "level": logging.getLevelName(level), **record}
         self.records.append(item)
         if self.sink:
+            began=time.perf_counter();self.sink_calls+=1
             try:
                 self.sink(item)
             except Exception as exc:
                 self.log.warning("progress.publish.failed", extra={"fields": {"error": type(exc).__name__}})
+            finally:self.sink_seconds+=time.perf_counter()-began
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as file:

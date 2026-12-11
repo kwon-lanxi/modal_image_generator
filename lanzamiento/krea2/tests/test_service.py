@@ -52,7 +52,7 @@ def test_preview_contract_enforces_distilled_recipe():
         normalize({"positive_prompt": "portrait", "profile": "raw"}, "preview")
 
 
-@pytest.mark.parametrize("extra", [{"width": 1025}, {"width": 2048, "height": 2048},
+@pytest.mark.parametrize("extra", [{"width": 1025}, {"width": 4096, "height": 2048},
                                     {"lora": {"x": float("nan")}}, {"image": "unwanted"},
                                     {"vae_tile_overlap": 256, "vae_tile_size": 128}])
 def test_bounded_generation(extra):
@@ -213,7 +213,7 @@ def test_playground_is_static_public_but_operations_stay_authenticated(api_clien
     assert client.get("/pricing", headers=auth).json()["rates"]["l40s_per_second"] == .000542
 
 
-def test_conversion_keeps_original_and_uses_pinned_reference(model_set, monkeypatch):
+def test_conversion_keeps_original_and_uses_pinned_reference(model_set, monkeypatch, comfy_fp8_file):
     from krea_service.manager import convert_fp8
     source = resolve("HomoFidelis_Krea2_Turbo_BF16_v1", "unet")
     original = source.read_bytes()
@@ -222,7 +222,7 @@ def test_conversion_keeps_original_and_uses_pinned_reference(model_set, monkeypa
     def run(command, **kwargs):
         commands.append(command)
         destination = Path(command[command.index("-o") + 1])
-        tensor_file(destination, dtype="F8_E4M3", payload=b"\0")
+        comfy_fp8_file(destination)
         from types import SimpleNamespace
         return SimpleNamespace(returncode=0, stdout=b"conversion report")
     monkeypatch.setattr("krea_service.manager.subprocess.run", run)

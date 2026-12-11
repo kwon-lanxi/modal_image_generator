@@ -59,7 +59,7 @@ def parse_prompt(text, aliases, model_aliases=None):
                 raise ValueError(f"El alias !{parts[0]} no tiene una LoRA asignada. Corregilo desde /loras.")
             try: weight = float(parts[1]) if len(parts)==2 else float(entry.get("weight", .8))
             except (TypeError, ValueError): raise ValueError(f"Peso inválido en !{parts[0]}; usá un número, por ejemplo !{parts[0]}:0.8.") from None
-            if not math.isfinite(weight) or abs(weight)>2: raise ValueError(f"Peso inválido para !{parts[0]}: debe estar entre -2 y 2.")
+            if not math.isfinite(weight) or abs(weight)>1000: raise ValueError(f"Peso inválido para !{parts[0]}: debe estar entre -1000 y 1000.")
             if entry["id"] in loras: raise ValueError("LoRA repetida")
             loras[entry["id"]] = weight
         else: prompt.append(t)
@@ -130,11 +130,17 @@ def progress_text(event):
         filename = str(event.get("file", "archivo"))[:80]
         return f"Descargando · {filename}\n{'█'*filled}{'░'*(10-filled)} {pct}% · {current} / {expected}\n{speed}"
     text = _progress_stage(event)
+    if event.get("prompt_total"):
+        text=f"Lote · prompt {event['prompt_index']}/{event['prompt_total']} ({event.get('prompt_id','')})\n"+text
     gpu = event.get("gpu")
     return text + "\nGPU · " + (str(gpu) if gpu else "pendiente de asignación")
 
 
 def _progress_stage(event):
+    if event.get("event")=="persistence.progress":
+        label="Guardando originales" if event.get("stage")=="stage_outputs" else "Subiendo a R2"
+        return f"{label} · {event['completed']}/{event['total']}"
+    if event.get("event")=="persistence.complete":return "Guardado completo"
     if event.get("event")=="sampling.progress":
         step,total = event["step"],event["total"]
         n = min(10, int(step*10/total))

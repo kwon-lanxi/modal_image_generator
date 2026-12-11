@@ -147,3 +147,8 @@ Los lotes se envían en un álbum con copias JPEG de hasta 1600 px y calidad 88,
 ## Edición explícita por respuesta
 
 El nuevo flujo reemplaza la selección persistente anterior. Un prompt sin respuesta genera desde texto aunque hayas enviado fotos antes. Respondé a una foto o a cualquier elemento de un álbum con la instrucción (opcionalmente `/editar`). Se usa ese álbum completo, sin mezclar otros. También podés enviar una imagen/álbum con caption: crea la confirmación de edición con ese texto. Los elementos tardíos del álbum se vuelven a leer antes de preparar referencias en CPU. Podés responder a álbumes generados por el bot tras esta actualización. `/referencias` muestra ayuda del flujo y `/limpiar` ya no es necesario para generar desde texto.
+
+
+## Lotes JSON
+
+Pegá un JSON con `prompts`/`configs`/`loras`, adjuntá un `.json` o enviá `/lote ENLACE`. Usa los alias de este bot, conserva una sola instancia GPU para todos los prompts y entrega por prompt. Semillas aleatorias independientes por imagen. Ver [formato, R2, límites y API](../JSON_LOTES.md).
