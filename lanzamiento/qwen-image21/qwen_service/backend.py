@@ -106,34 +106,41 @@ class Backend:
         digest = hashlib.sha256(json.dumps({"operation": operation, "payload": payload},
                                             sort_keys=True, allow_nan=False).encode()).hexdigest()
         status_path, result_path = directory / "status.json", directory / "result.json"
+        staged_outputs=(directory/"outputs_manifest.json").is_file()
+        dispatch_exists=(directory/"gpu_dispatch.json").is_file()
+        recovering=operation in {"generate", "edit"} and (staged_outputs or dispatch_exists)
+        previous_status={}
         if status_path.exists():
-            status = json.loads(status_path.read_text(encoding="utf-8"))
-            if status["input_hash"] != digest:
-                raise ValueError("Idempotency-Key ya utilizada con otra solicitud")
-            if status["status"] == "done" and result_path.exists():
-                result = json.loads(result_path.read_text(encoding="utf-8"))
-                if operation in {"generate", "edit"} and payload.get("return_base64", True):
+            status=json.loads(status_path.read_text(encoding="utf-8"));previous_status=status
+            if status["input_hash"]!=digest:raise ValueError("Idempotency-Key ya utilizada con otra solicitud")
+            if status["status"]=="done" and result_path.exists():
+                result=json.loads(result_path.read_text(encoding="utf-8"))
+                if operation in {"generate", "edit"} and payload.get("return_base64",True):
                     import base64
-                    for image in result["images"]:
-                        image["base64"] = base64.b64encode(read_output(image["filename"])[0]).decode()
+                    for image in result["images"]:image["base64"]=base64.b64encode(read_output(image["filename"])[0]).decode()
                 return result
-            if operation not in {"bootstrap", "convert_fp8", "upload_input", "download", "retry_upload"}:
-                raise RuntimeError("Trabajo ya registrado; consultar su estado antes de repetir inferencia")
-            if status["status"] != "running":
-                raise RuntimeError("Trabajo fallido; consultar el informe antes de reintentar")
-            # Safe CPU operations may resume after infrastructure preemption. GPU
-            # generation/edit never re-enter an ambiguous running job automatically.
+            if not recovering:
+                if operation not in {"bootstrap", "convert_fp8", "upload_input", "download", "retry_upload"} or status["status"]!="running":
+                    raise RuntimeError("Trabajo ya registrado; consultar su estado antes de repetir inferencia")
         log = JobLog(request_id, directory / "cpu.jsonl", sink=self.progress_sink)
         status = {"request_id": request_id, "operation": operation, "status": "running", "input_hash": digest,
-                  "started_at_utc": datetime.now(timezone.utc).isoformat()}
+                  "started_at_utc": previous_status.get("started_at_utc",datetime.now(timezone.utc).isoformat()),
+                  "attempt_started_at_utc":datetime.now(timezone.utc).isoformat()}
         write_json(status_path, status)
         self.commit()
         log.event("job.start", operation=operation, software=VERSION)
         timing = {}
         try:
-            if operation in {"generate", "edit"}:
+            if recovering and staged_outputs:
+                from .persistence import resume_outputs
+                with log.stage("resume_persistence",timing):result=resume_outputs(directory,log,self.commit,self.r2)
+            elif operation in {"generate", "edit"}:
                 with log.stage("prepare", timing):
-                    request, assets, loras = prepare_generation(payload, operation)
+                    if recovering and dispatch_exists:
+                        saved=json.loads((directory/"request.json").read_text(encoding="utf-8"))
+                        request,assets,loras=saved["request"],saved["assets"],saved["loras"]
+                    else:
+                        request, assets, loras = prepare_generation(payload, operation)
                     write_json(directory / "request.json", {"request": request, "assets": assets, "loras": loras})
                     self.commit()
                 with log.stage("gpu_call", timing):
@@ -145,27 +152,11 @@ class Backend:
                 generated["timing"]["render_total_observed"] = round(time.perf_counter() - started, 4)
                 generated["timing"]["total"] = generated["timing"]["render_total_observed"]
                 generated["metadata"]["orchestrator_started_at_utc"] = status["started_at_utc"]
-                with log.stage("persist_and_upload", timing):
-                    batch_pixels = generated.pop("batch_pixels", [])
-                    if batch_pixels:
-                        images=[]
-                        batch_results=[]
-                        for index,(pixels,seed) in enumerate(zip(batch_pixels,request["seeds"])):
-                            child_request={**request,"n":1,"seed":seed,"seed_string":str(seed),"seeds":[seed]}
-                            child_generated={**generated,"pixels":pixels,"timing":{k:v/request["n"] for k,v in generated["timing"].items()},"metadata":{**generated["metadata"],"batch_timing":generated["timing"],"batch_index":index,"batch_count":request["n"],"parent_job_id":request_id}}
-                            child_id=hashlib.sha256((request_id+":"+str(index)).encode()).hexdigest()[:32]
-                            child=save_result(child_generated,child_request,child_id,log,self.commit,self.r2)
-                            images.extend(child["images"])
-                            batch_results.append({k:v for k,v in child.items() if k!="images"})
-                            write_json(directory / "batch_partial.json", {"images":images,"batch":batch_results})
-                            self.commit()
-                        result={**batch_results[0],"task_id":request_id,"images":images,"batch":batch_results,"seeds":request["seeds"],"timing":generated["timing"],"pricing":{**batch_results[0]["pricing"],"total":sum(item["pricing"]["total"] for item in batch_results)}}
-                        for cost_key in ("method_only_total","rpc_scenario_total"):
-                            result["pricing"][cost_key]=sum(item["pricing"][cost_key] for item in batch_results)
-                        result["pricing"]["components"]={k:sum(item["pricing"]["components"][k] for item in batch_results) for k in batch_results[0]["pricing"]["components"]}
-                    else:
-                        result = save_result(generated, request, request_id, log, self.commit, self.r2)
-                result["delivery_timing"] = {"persist_and_upload": timing["persist_and_upload"]}
+                with log.stage("persist_and_upload",timing):
+                    from .persistence import save_outputs
+                    result=save_outputs(generated,request,request_id,log,self.commit,self.r2,directory)
+                result["delivery_timing"]["persist_and_upload"]=timing["persist_and_upload"]
+
             elif operation == "upload_input":
                 from .inputs import save_input
                 result = save_input(payload, self.commit)
@@ -186,12 +177,8 @@ class Backend:
                 image_path = safe_relative(config.MAIN / "outputs", payload["filename"])
                 if image_path.suffix not in {".png", ".jpg"}:
                     raise ValueError("Formato no válido")
-                sidecar = image_path.with_suffix(".json")
-                metadata = json.loads(sidecar.read_text(encoding="utf-8"))
-                raw = image_path.read_bytes()
-                metadata["r2"].update(self.r2.upload(raw, image_path, metadata))
-                write_json(sidecar, metadata)
-                result = response(metadata)
+                from .storage import retry_result
+                result = retry_result(image_path,self.r2)
             else:
                 raise ValueError("Operación desconocida")
             # Keep the CPU/API boundary free of TorchVersion and other provider subclasses.

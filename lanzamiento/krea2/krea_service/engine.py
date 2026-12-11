@@ -11,6 +11,7 @@ from collections import OrderedDict
 from . import VERSION, config
 from .files import describe, resolve
 from .logging_utils import JobLog
+from .telemetry import SamplerMetrics, precision_audit
 
 
 def batch_noise(latent,seeds,prepare_noise):
@@ -198,15 +199,17 @@ class Engine:
             latent,noise=batch_noise(latent,request.get("seeds",[request["seed"]]),comfy.sample.prepare_noise)
 
             def progress(step, x0, x, total):
+                step_seconds=sampling_metrics.step()
                 log.event("sampling.progress", stage="sampling", step=step + 1, total=total,
-                          percent=round(100 * (step + 1) / total, 1))
+                          percent=round(100 * (step + 1) / total, 1), step_wall_seconds=step_seconds)
 
-            with log.stage("sampling", timing):
+            with log.stage("sampling", timing), SamplerMetrics(model) as sampling_metrics:
                 samples = comfy.sample.sample(
                     model, noise, request["steps"], request["cfg"], request["sampler_name"],
                     request["scheduler"], positive, negative, latent, denoise=1.0,
                     callback=progress, disable_pbar=True, seed=request["seed"])
                 torch.cuda.synchronize()
+            log.event("sampling.metrics",**sampling_metrics.stats)
             with log.stage("decode", timing):
                 if request["mode"] == "preview":
                     if self.tae is None:
@@ -231,10 +234,12 @@ class Engine:
                 raise RuntimeError("La imagen contiene NaN/Inf; revisar precisión y LoRAs")
             with log.stage("transfer_cpu", timing):
                 pixels = (image.clamp(0, 1) * 255).round().to(torch.uint8).cpu().contiguous()
-                raw = pixels[0].numpy().tobytes()
+                raw = pixels[0].numpy().tobytes() if request.get("n",1)==1 else b""
+            with log.stage("pack_cpu_bytes", timing):
+                batch_raw=[p.numpy().tobytes() for p in pixels] if request.get("n",1)>1 else []
             timing["gpu_method_total"] = round(time.perf_counter() - started, 4)
         return {
-            "batch_pixels":[p.numpy().tobytes() for p in pixels] if request.get("n",1)>1 else [], "pixels": raw, "height": pixels.shape[1], "width": pixels.shape[2], "timing": timing,
+            "batch_pixels":batch_raw, "pixels": raw, "height": pixels.shape[1], "width": pixels.shape[2], "timing": timing,
             "events": log.records,
             "metadata": {
                 "generation_started_at_utc": started_at, "smart_seed_variance": variance_metadata,
@@ -246,7 +251,10 @@ class Engine:
                 "compute_dtype": str(self.base.model.get_dtype()),
                 "conditioning_cache_hit": cache_hit, "torch": str(torch.__version__),
                 "gpu": torch.cuda.get_device_name(),
-                "peak_vram_bytes": torch.cuda.max_memory_allocated(),
+                "sampling_metrics":sampling_metrics.stats,"precision_audit":precision_audit(model),
+                    "progress_metrics":{"publish_seconds":round(log.sink_seconds,6),"publish_calls":log.sink_calls},
+                    "pixel_payload_bytes":len(raw)+sum(map(len,batch_raw)),
+                    "peak_vram_bytes": torch.cuda.max_memory_allocated(),
                 "rss_bytes": __import__("psutil").Process().memory_info().rss,
                 "tae": getattr(self, "tae_version", None) if request["mode"] == "preview" else None,
             },

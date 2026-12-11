@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from . import VERSION, config
 from .files import describe, resolve, safe_relative
 from .logging_utils import JobLog
+from .telemetry import SamplerMetrics, precision_audit
 
 
 def batch_noise(latent,seeds,prepare_noise):
@@ -124,9 +125,10 @@ class Engine:
                 torch.cuda.synchronize()
             latent,noise=batch_noise(latent,request.get("seeds",[request["seed"]]),comfy.sample.prepare_noise)
             def progress(step, x0, x, total):
+                step_seconds=sampling_metrics.step()
                 log.event("sampling.progress", stage="sampling", step=step + 1, total=total,
-                          percent=round(100 * (step + 1) / total, 1))
-            with log.stage("sampling", timings):
+                          percent=round(100 * (step + 1) / total, 1), step_wall_seconds=step_seconds)
+            with log.stage("sampling", timings), SamplerMetrics(model) as sampling_metrics:
                 if request.get("turbo"):
                     from .vendor.viggle_turbo import ViggleTurboSigmas
                     sigmas = ViggleTurboSigmas().get_sigmas(
@@ -141,6 +143,7 @@ class Engine:
                               request["sampler_name"], request["scheduler"], positive, negative, latent,
                               denoise=1.0, callback=progress, disable_pbar=True, seed=request["seed"])
                 torch.cuda.synchronize()
+            log.event("sampling.metrics",**sampling_metrics.stats)
             with log.stage("decode", timings):
                 if request["use_tiled_vae"]:
                     # Qwen latent downscale=16; native VAE converts tile pixels to latent tiles.
@@ -155,9 +158,11 @@ class Engine:
                 raise RuntimeError("La imagen contiene NaN/Inf; revisar precisión/LoRAs")
             with log.stage("transfer_cpu", timings):
                 pixels = (image.clamp(0, 1) * 255).round().to(torch.uint8).cpu().contiguous()
-                raw = pixels[0].numpy().tobytes()
+                raw = pixels[0].numpy().tobytes() if request.get("n",1)==1 else b""
+            with log.stage("pack_cpu_bytes", timings):
+                batch_raw=[p.numpy().tobytes() for p in pixels] if request.get("n",1)>1 else []
             timings["gpu_method_total"] = round(time.perf_counter() - started, 4)
-        return {"batch_pixels":[p.numpy().tobytes() for p in pixels] if request.get("n",1)>1 else [], "pixels": raw, "width": int(pixels.shape[2]), "height": int(pixels.shape[1]),
+        return {"batch_pixels":batch_raw, "pixels": raw, "width": int(pixels.shape[2]), "height": int(pixels.shape[1]),
                 "channels": int(pixels.shape[-1]), "timing": timings, "events": log.records,
                 "metadata": {"generation_started_at_utc": started_at,
                     "generation_finished_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -169,6 +174,9 @@ class Engine:
                     "kv_cache_device": request["kv_cache_device"], "kv_cache_dtype": request["kv_cache_dtype"],
                     "turbo":request.get("turbo",False),
                     "turbo_implementation":"viggle-official-009a44a895ef85f7e643c80fdca9543795248867" if request.get("turbo") else None,
+                    "sampling_metrics":sampling_metrics.stats,"precision_audit":precision_audit(model),
+                    "progress_metrics":{"publish_seconds":round(log.sink_seconds,6),"publish_calls":log.sink_calls},
+                    "pixel_payload_bytes":len(raw)+sum(map(len,batch_raw)),
                     "peak_vram_bytes": torch.cuda.max_memory_allocated(),
                     "rss_bytes": __import__("psutil").Process().memory_info().rss}}
 

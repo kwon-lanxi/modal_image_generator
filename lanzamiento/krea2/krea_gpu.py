@@ -38,7 +38,7 @@ GPU_IMAGE = (
           "TORCHINDUCTOR_COMPILE_THREADS": "1"})
 )
 GPU_IMAGE = GPU_IMAGE.add_local_file(str(HERE / "krea_gpu.py"), "/root/krea_gpu.py", copy=True)
-GPU_SOURCE_FILES = ('__init__.py', 'config.py', 'profiles.json', 'contracts.py', 'files.py', 'logging_utils.py', 'progress.py', 'engine.py', 'snapshot.py', 'resolution.py', 'variance.py', 'variance_options.json')
+GPU_SOURCE_FILES = ('__init__.py', 'config.py', 'profiles.json', 'contracts.py', 'files.py', 'logging_utils.py', 'progress.py', 'engine.py', 'snapshot.py', 'telemetry.py', 'resolution.py', 'variance.py', 'variance_options.json')
 for name in GPU_SOURCE_FILES:
     GPU_IMAGE = GPU_IMAGE.add_local_file(str(HERE / "krea_service" / name), "/root/krea_service/"+name, copy=True)
 
@@ -54,26 +54,34 @@ class KreaGPU:
 
     @modal.enter(snap=True)
     def load_snapshot(self):
+        import uuid
+        from krea_service.telemetry import utc_now
+        self.snapshot_observation={"id":uuid.uuid4().hex,"created_at_utc":utc_now(),"historical_build_seconds":{}}
         from krea_service.engine import Engine
         from krea_service.snapshot import timed, compact_snapshot
-        with timed("snapshot.model_initialize"):
+        with timed("snapshot.model_initialize",self.snapshot_observation["historical_build_seconds"]):
             self.engine = Engine(self.configuration)
-        with timed("snapshot.warmup"):
+        with timed("snapshot.warmup",self.snapshot_observation["historical_build_seconds"]):
             self.engine.warmup()
         compact_snapshot()
 
     @modal.enter(snap=False)
     def restore(self):
+        from krea_service.telemetry import utc_now
+        self.restore_observation={"entered_at_utc":utc_now(),"setup_seconds":{}}
         # No open mmap files: engine disables disk-backed models/mmap before imports.
         from krea_service.snapshot import timed
-        with timed("snapshot.reload.main_volume"):
+        with timed("snapshot.reload.main_volume",self.restore_observation["setup_seconds"]):
             main_volume.reload()
-        with timed("snapshot.reload.lora_volume"):
+        with timed("snapshot.reload.lora_volume",self.restore_observation["setup_seconds"]):
             lora_volume.reload()
 
     @modal.method()
     def generate(self, request: dict, job_id: str, assets: dict, loras: list[dict]):
         from krea_service.progress import publisher
-        return self.engine.run(request, job_id, assets, loras, progress_sink=publisher(progress_store))
+        from krea_service.telemetry import utc_now, attach_lifecycle
+        entered=utc_now()
+        result=self.engine.run(request,job_id,assets,loras,progress_sink=publisher(progress_store))
+        return attach_lifecycle(result,self.configuration,request,self.snapshot_observation,self.restore_observation,entered,job_id)
 
 

@@ -69,21 +69,13 @@ class CPUWriter:
 
         self.telegram_context = None
 
-        def generate(settings, request, job_id, assets, loras):
-            configuration = json.dumps(settings, sort_keys=True, separators=(",", ":"))
-            if self.telegram_context is None:
-                return KreaGPU(configuration=configuration).generate.remote(request, job_id, assets, loras)
-            from telegram_bot import notify_progress
-            call = KreaGPU(configuration=configuration).generate.spawn(request, job_id, assets, loras)
-            while True:
-                try:
-                    return call.get(timeout=2)
-                except TimeoutError:
-                    try:
-                        event = progress_store.get(job_id, None) or {"stage":"gpu_call"}
-                        notify_progress(self.telegram_context, event)
-                    except Exception as exc:
-                        print(json.dumps({"event":"telegram.progress.failed","error":type(exc).__name__}))
+        def generate(settings,request,job_id,assets,loras):
+            from krea_service.dispatch import generation_call
+            notify=None
+            if self.telegram_context is not None:
+                from telegram_bot import notify_progress
+                notify=lambda event:notify_progress(self.telegram_context,event)
+            return generation_call(KreaGPU,settings,request,job_id,assets,loras,commit_volumes,notify,progress_store)
 
         from krea_service.progress import publisher
         self.backend = Backend(commit_volumes, generate, progress_sink=publisher(progress_store))
@@ -164,7 +156,14 @@ class CPUWriter:
                 if len(result.get("images",[]))==1 and should_upload(result,self.telegram_context):
                     from krea_service.storage import read_output
                     raw = read_output(result["images"][0]["filename"])[0]
-                notify_complete(bot_key, result, raw)
+                previews={}
+                if len(result.get("images",[]))>1:
+                    from krea_service.storage import read_output
+                    for image in result["images"]:
+                        if image.get("preview",{}).get("filename"):
+                            try:previews[image["filename"]]=read_output(image["preview"]["filename"])[0]
+                            except (FileNotFoundError,ValueError):pass  # Delivery can rebuild a missing preview from the original.
+                notify_complete(bot_key, result, raw, previews=previews)
             except Exception as exc:
                 print(json.dumps({"event":"telegram.delivery.failed","job_id":request_id,"error":type(exc).__name__,"error_kind":getattr(exc,"kind",None),"telegram_code":getattr(exc,"code",None),"ambiguous":getattr(exc,"ambiguous",None)}))
             return result

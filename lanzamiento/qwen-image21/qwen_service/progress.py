@@ -8,7 +8,7 @@ def publisher(store):
 
     def publish(event):
         if event["event"] not in {"stage.start", "sampling.progress", "download.progress", "job.start", "job.complete",
-                                  "job.failed", "stage.failed", "output.ready", "gpu.ready"}:
+                                  "job.failed", "stage.failed", "output.ready", "gpu.ready", "persistence.progress", "persistence.complete"}:
             return
         job = event["job_id"]
         now = time.monotonic()
