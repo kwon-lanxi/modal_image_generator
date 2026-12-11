@@ -48,6 +48,7 @@ def test_alias_negative_weight_legacy_prefix_and_duplicate():
 
 
 def test_native_command_bot_suffix_with_bang_alias(monkeypatch):
+    monkeypatch.setattr(bot,'lora_catalog',lambda *a,**kw:[{'id':'loras/style.safetensors'}])
     memory(monkeypatch,{'aliases':{'style':{'id':'loras/style.safetensors','weight':.8}}})
     recipes=[]
     monkeypatch.setattr(bot,'draft',lambda chat,recipe,*args:recipes.append(recipe))

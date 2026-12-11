@@ -38,7 +38,7 @@ def test_base_defaults_no_distillation():
 
 
 @pytest.mark.parametrize("extra", [{"input_images": ["x"] * 11}, {"width": 1025},
-    {"width": 2048, "height": 2048}, {"reference_resolution": 777}, {"kv_cache_device": "invalid"},
+    {"width": 4096, "height": 2048}, {"reference_resolution": 777}, {"kv_cache_device": "invalid"},
     {"use_tiled_vae": True, "vae_tile_size": 128, "vae_tile_overlap": 64},
     {"input_images": ["x"] * 10, "reference_resolution": 1024}])
 def test_bounds(extra):
@@ -107,12 +107,12 @@ def test_idempotency_does_not_regenerate(models):
     assert a == b and len(calls) == 1
 
 
-def test_conversion_keeps_original_and_uses_pinned_reference(models, monkeypatch):
+def test_conversion_keeps_original_and_uses_pinned_reference(models, monkeypatch, comfy_fp8_file):
     source = models / "diffusion_models/NREDQW21-UNLOCKED-v1-BF16.safetensors"
     original = source.read_bytes(); commands = []
     monkeypatch.setattr("shutil.which", lambda name: "precision-convert")
     def run(cmd, **kwargs):
-        commands.append(cmd); tensor_file(Path(cmd[cmd.index("-o") + 1]), quantized=True)
+        commands.append(cmd); comfy_fp8_file(Path(cmd[cmd.index("-o") + 1]))
         return subprocess.CompletedProcess(cmd, 0)
     monkeypatch.setattr("qwen_service.manager.subprocess.run", run)
     folder = models / "_release/jobs" / ("b" * 32); folder.mkdir(parents=True)

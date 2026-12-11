@@ -51,11 +51,13 @@ def test_batch_delivery_resumes_without_resending_completed_items(monkeypatch):
     images=[{'filename':str(i)+'.png'} for i in range(4)]
     job={'chat':1,'message_id':20,'recipe':{'n':4},'result':{'success':True,'images':images,'batch':entries}}
     db['job:parent']=copy.deepcopy(job)
+    # A legacy partial delivery already sent image zero; continue individually.
+    db['job:parent_0']={'status':'done'}
     calls=[]
     def tg(method,**kwargs):
         if method=='sendDocument':
             calls.append(kwargs['_files']['document'][0])
-            if len(calls)==2:raise bot.TelegramDeliveryError('connection_error',ambiguous=True)
+            if len(calls)==1:raise bot.TelegramDeliveryError('connection_error',ambiguous=True)
         return {'message_id':30,'document':{'file_id':'file'}}
     monkeypatch.setattr(bot,'tg',tg)
     monkeypatch.setattr(bot,'api',lambda *a:bot.Result(content=b'png'))
@@ -65,5 +67,5 @@ def test_batch_delivery_resumes_without_resending_completed_items(monkeypatch):
     pending=copy.deepcopy(db['job:parent_1']);pending['status']='result'
     bot.deliver('parent_1',pending)
     bot.deliver('parent',copy.deepcopy(db['job:parent']))
-    assert calls==['0.png','1.png','1.png','2.png','3.png']
+    assert calls==['1.png','1.png','2.png','3.png']
     assert db['job:parent']['status']=='done'

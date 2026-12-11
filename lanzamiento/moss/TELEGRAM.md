@@ -14,7 +14,7 @@ Ejemplos:
 
 --turbo: DMD2 de data-archetype, 8 pasos, CFG1, LCM/simple, shift 4.4817. --turbo12: anyMODE, 12 pasos, CFG1, Euler/simple. --superturbo: LoRA Akhaliq de 4 pasos a peso1, CFG1, Euler/simple. Los tres modos son mutuamente excluyentes y no admiten negative prompt; las LoRAs de estilo y sus pesos se conservan; máximo8 incluyendo aceleración. Checkpoints nuevos usan la misma infraestructura y snapshots por versiones de archivos. Selección por nombre exacto mediante --model, sin editar presets. Descargas CPU e invalidación de catálogo TTL300s. HF/Civitai .com y .red, nombres personalizados, sin GPU para descargar.
 
-Tamaños idénticos a Krea: 1:1 1328×1328;16:9 1664×928;9:16 928×1664;4:3 1472×1104;3:4 1104×1472;3:2 1584×1056;2:3 1056×1584. -w/-h permiten múltiplos16 dentro del contrato. n1..8 con semillas distintas, álbum si cada PNG<5MB, caption solo semillas; originales con metadatos Volume/R2. Repetir/variar/reenviar sin GPU, entrega incierta no se repite automáticamente. Estado conserva nombre real GPU.
+Tamaños con 1.5 MP por defecto: 1:1 1232×1232;16:9 1632×912;9:16 912×1632;4:3 1408×1056;3:4 1056×1408;3:2 1504×992;2:3 992×1504. -w/-h permiten múltiplos16 dentro del contrato. n1..8 con semillas distintas, álbum con miniaturas JPEG, caption solo semillas; originales con metadatos Volume/R2. Repetir/variar/reenviar sin GPU, entrega incierta no se repite automáticamente. Estado conserva nombre real GPU.
 
 La Mini App reutiliza la biblioteca móvil: búsqueda, filtros, páginas de12, alias, pesos, copia !alias:peso, selección, galería y recetas. Táctiles48px, separación8px, foco visible y alternativa al clipboard.
 
