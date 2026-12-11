@@ -108,14 +108,19 @@ def read_operation(operation: str, payload: dict):
 class Backend:
     """One serialized CPU writer. GPU requests and model mutations cannot race."""
 
-    def __init__(self, commit, generate, progress_sink=None):
+    def __init__(self, commit, generate, progress_sink=None, generate_lote=None):
         self.commit, self.generate, self.r2 = commit, generate, R2Store()
         self.progress_sink = progress_sink
+        self.generate_lote = generate_lote
+        self.reload = lambda: None
 
     def execute(self, operation: str, payload: dict, request_id: str):
         started = time.perf_counter()
         if len(request_id) != 32 or any(c not in "0123456789abcdef" for c in request_id):
             raise ValueError("request_id inválido")
+        if operation == "lote":
+            from shared_lote_runtime import execute_lote
+            return execute_lote(self, payload, request_id)
         directory = config.MAIN / "_release" / "jobs" / request_id
         digest = hashlib.sha256(json.dumps({"operation": operation, "payload": payload},
                                             sort_keys=True, allow_nan=False).encode()).hexdigest()
@@ -183,6 +188,9 @@ class Backend:
                 result = convert_fp8(payload, request_id, log, self.commit)
             elif operation == "delete_models":
                 result = delete_models(payload.get("paths", []), log)
+            elif operation == "retry_lote_upload":
+                from shared_lote_runtime import retry_lote_upload
+                result = retry_lote_upload(self, payload["job_id"])
             elif operation == "retry_upload":
                 image_path = safe_relative(config.MAIN / "outputs", payload["filename"])
                 if image_path.suffix not in {".png", ".jpg"}:

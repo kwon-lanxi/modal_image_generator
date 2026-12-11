@@ -8,7 +8,7 @@ Workers personales de generación de imágenes con Modal para Krea 2, Qwen Image
 |---|---|---|---|---|
 | Krea 2 | `lanzamiento/krea2/` | `krea2-personal-v2` | L40S | `krea2-volume` + `krea2-lora` |
 | Qwen Image 2.1 | `lanzamiento/qwen-image21/` | `qwen-image21-personal-v1` | L4 | `qwen-image21-vol` |
-| MOSS Image | `lanzamiento/moss/` | `moss-image-personal-v1` | L4 o L40S | `moss-image-vol` |
+| MOSS Image | `lanzamiento/moss/` | `moss-image-personal-v1` | L4 | `moss-image-vol` |
 | Web UI / galería | `krea2-webui/` | Cloudflare Workers/Pages | — | D1/R2 de Cloudflare |
 
 Las carpetas de Krea, Qwen y MOSS contienen su propia app Modal, API, código GPU/CPU, servicios, Mini App/Telegram y documentación. `lanzamiento/shared_model_conversion.py` comparte utilidades de conversión.
@@ -16,6 +16,8 @@ Las carpetas de Krea, Qwen y MOSS contienen su propia app Modal, API, código GP
 Los tres bots aceptan megapíxeles reales: `--size 3:4 2mp` (también `2`), con 1,5 MP por defecto y rango 0,25–4 MP. Las dimensiones se redondean al múltiplo del modelo; `-w` y `-h` permiten dimensiones explícitas. En la API: `aspect_ratio` y `resolution_mp`, sin enviar width/height.
 
 MOSS añade recetas HaDeS, Kromoss, Juggernaut, SFT de 4 pasos e IDM de 2 pasos, consultables con `/turbo`. `--upscarler x2` / `x4` (alias correcto: `--upscaler`) aplica FlowUpscaler a todo el lote. El modo IDM Base es experimental; el adaptador fue entrenado en SFT. Detalles, compatibilidad y fuentes en [la investigación de integración](docs/research/moss-acceleration-integration-2026-11-24.md).
+
+Los tres bots y APIs aceptan [lotes JSON de múltiples prompts](lanzamiento/JSON_LOTES.md), con alias existentes, semillas independientes y una sola instancia GPU por lote.
 
 ## Requisitos para continuar desde otra computadora
 

@@ -56,3 +56,8 @@ Durante /descargar y /descargar_modelo el bot edita el mensaje temporal cada vez
 Los lotes se envían en un álbum con copias JPEG de hasta 1600 px y calidad 88, preparadas en CPU con hasta tres lecturas concurrentes. Los originales PNG y sus metadatos permanecen en R2/Volume y en Biblioteca. Los reenvíos del álbum reutilizan file_id. Los logs `telegram.album.prepare` permiten comparar bytes originales, bytes enviados y tiempo de preparación; `telegram.http` mide el envío real. La CPU del bot dispone de 0.5 cores y 1 GiB, con escala a cero.
 
 `/descargar_modelo ENLACE [nombre]` descarga checkpoints en CPU a diffusion_models, con el mismo progreso y fuentes HF/Civitai que las LoRAs. `/descargar` sigue descargando LoRAs.
+
+
+## Lotes JSON
+
+Pegá un JSON con `prompts`/`configs`/`loras`, adjuntá un `.json` o enviá `/lote ENLACE`. Usa los alias de este bot, conserva una sola instancia GPU para todos los prompts y entrega por prompt. Semillas aleatorias independientes por imagen. Ver [formato, R2, límites y API](../JSON_LOTES.md).

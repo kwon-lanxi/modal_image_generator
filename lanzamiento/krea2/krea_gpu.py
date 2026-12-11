@@ -44,6 +44,8 @@ for name in GPU_SOURCE_FILES:
 
 GPU_IMAGE = GPU_IMAGE.add_local_dir(str(HERE / "krea_service" / "vendor"), "/root/krea_service/vendor", copy=True)
 
+GPU_IMAGE = GPU_IMAGE.add_local_file(str(HERE.parent / "shared_lote_gpu.py"), "/root/shared_lote_gpu.py", copy=True)
+
 @gpu_app.cls(image=GPU_IMAGE, include_source=False,gpu="L40S", cpu=4, memory=(32768, 65536), volumes=ro,
          min_containers=0, max_containers=1, buffer_containers=0,
          single_use_containers=True, timeout=600, startup_timeout=1200,
@@ -85,3 +87,9 @@ class KreaGPU:
         return attach_lifecycle(result,self.configuration,request,self.snapshot_observation,self.restore_observation,entered,job_id)
 
 
+
+    @modal.method()
+    def generate_lote(self, tasks: list[dict], job_id: str):
+        from shared_lote_gpu import run_lote
+        from krea_service.progress import publisher
+        return run_lote(self.engine,tasks,job_id,"krea2-personal-v2",progress_store,publisher(progress_store))

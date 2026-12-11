@@ -9,7 +9,7 @@ from . import config
 from .files import safe_relative, write_json
 
 
-def save_outputs(generated, request, job_id, log, commit, r2, directory):
+def save_outputs(generated, request, job_id, log, commit, r2, directory, on_staged=None):
     from .storage import stage_result
     pixels=generated.get("batch_pixels") or [generated["pixels"]]
     if len(pixels)!=request["n"]:
@@ -30,6 +30,8 @@ def save_outputs(generated, request, job_id, log, commit, r2, directory):
     manifest={"schema":1,"job_id":job_id,"request":request,"timing":generated["timing"],"items":items,"phase":"staged"}
     write_json(directory/"outputs_manifest.json",manifest)
     started=time.perf_counter();commit();manifest["stage_commit_seconds"]=time.perf_counter()-started
+    if on_staged is not None:
+        on_staged()
     # Everything needed to resume uploads is durable before any external writes.
     return publish_outputs(manifest,log,commit,r2,directory)
 

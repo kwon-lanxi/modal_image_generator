@@ -130,6 +130,8 @@ def progress_text(event):
         filename = str(event.get("file", "archivo"))[:80]
         return f"Descargando · {filename}\n{'█'*filled}{'░'*(10-filled)} {pct}% · {current} / {expected}\n{speed}"
     text = _progress_stage(event)
+    if event.get("prompt_total"):
+        text=f"Lote · prompt {event['prompt_index']}/{event['prompt_total']} ({event.get('prompt_id','')})\n"+text
     gpu = event.get("gpu")
     return text + "\nGPU · " + (str(gpu) if gpu else "pendiente de asignación")
 

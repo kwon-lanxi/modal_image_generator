@@ -39,7 +39,9 @@ GPU_SOURCE_FILES = ('__init__.py', 'config.py', 'profiles.json', 'contracts.py',
 GPU_IMAGE = GPU_IMAGE.add_local_dir(str(HERE / "moss_service"), "/root/moss_service", copy=True,
     ignore=lambda path: path.name not in GPU_SOURCE_FILES)
 GPU_IMAGE=GPU_IMAGE.add_local_dir(str(HERE / "moss_service" / "vendor"), "/root/moss_service/vendor",copy=True)
-@gpu_app.cls(image=GPU_IMAGE, include_source=False,gpu=["L4", "L40S"], cpu=4, memory=(24576, 49152), volumes=ro,
+GPU_IMAGE = GPU_IMAGE.add_local_file(str(HERE.parent / "shared_lote_gpu.py"), "/root/shared_lote_gpu.py", copy=True)
+
+@gpu_app.cls(image=GPU_IMAGE, include_source=False,gpu="L4", cpu=4, memory=(24576, 49152), volumes=ro,
          min_containers=0, max_containers=1, buffer_containers=0,
          single_use_containers=True, timeout=600, startup_timeout=1200,
          retries=0, enable_memory_snapshot=True,
@@ -78,3 +80,9 @@ class MossGPU:
         return attach_lifecycle(result,self.configuration,request,self.snapshot_observation,self.restore_observation,entered,job_id)
 
 
+
+    @modal.method()
+    def generate_lote(self, tasks: list[dict], job_id: str):
+        from shared_lote_gpu import run_lote
+        from moss_service.progress import publisher
+        return run_lote(self.engine,tasks,job_id,"moss-image-personal-v1",progress_store,publisher(progress_store))

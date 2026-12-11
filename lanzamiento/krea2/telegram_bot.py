@@ -277,7 +277,12 @@ def handle(update):
         elif action=="drop" and job["status"]=="draft":
             job["status"]="discarded";state("put","job:"+key,job)
             cleanup(job)
-        elif action in {"repeat","vary"} and job["status"] in {"done","delivery_unknown"}:
+        elif action in {"repeat","vary"} and (job["status"] in {"done","delivery_unknown"} or (job.get("operation")=="lote" and job["status"]=="needs_review")):
+            if job.get("operation")=="lote" or job.get("result",{}).get("lote"):
+                import sys
+                from shared_lote_telegram import repeat_lote
+                repeat_lote(sys.modules[__name__],job,action=="repeat")
+                return
             recipe=dict(job["recipe"])
             if action=="repeat":
                 result=job.get("result",{})
@@ -295,11 +300,18 @@ def handle(update):
             job["status"]="result";state("put","job:"+key,job)
         return
     msg=update.get("message",{});chat=msg["chat"]["id"];text=msg.get("text","")
+    from shared_lote_telegram import accept_message
+    import sys
+    from tg_logic import parse_prompt
+    from krea_service import contracts
+    if accept_message(sys.modules[__name__],msg,parse_prompt,contracts):return
     first=text.split(maxsplit=1)[0] if text.strip() else ""
     command=first.split("@",1)[0].lower() if first.startswith("/") else ""
     if command:text=command+(" "+text.split(maxsplit=1)[1] if len(text.split(maxsplit=1))>1 else "")
     if command=="/galeria":
         send(chat,"Tus imágenes y recetas guardadas.",library("gallery"));return
+    if command=="/lotes":
+        send(chat,"Enviá un JSON con prompts/configs/loras, un archivo .json o /lote ENLACE. Los alias son los de este bot. Máximo 20 prompts y 64 imágenes.");return
     if command in {"/start","/help","/loras"}:
         send(chat,"Krea2 personal\nPrompt !alias:0.8 --model alias --size 9:16 --n 4\n--profile turbo/raw elige la familia del modelo · --neg \"texto negativo\"\n--neg requiere CFG > 1 (usa --profile raw o --cfg > 1)\n--vae base/wanx2/realvae/HDvae\nProporciones: 1:1 · 16:9 · 9:16 · 4:3 · 3:4 · 3:2 · 2:3\n-w 896 -h 1152 --seed 42 --steps 8 --cfg 1\n/descargar ENLACE nombre\n/descargar_modelo ENLACE nombre\n/convertir_modelo --model alias --fp8-scaled (o --fp8-mixed)\nLos alias y pesos se editan en Biblioteca; los modelos, en Modelos. Cada generación pide confirmación.\n--size 16:9 2mp (o 2) · default 1.5 MP reales\n--variance balanced (opcional; off por defecto) · /variacion\n--sampler euler --scheduler simple · /muestreo",library())
         return
@@ -437,7 +449,7 @@ def deliver_album(key,job,previews=None):
             files[name]=(Path(image["filename"]).stem+".jpg",prepared[index],"image/jpeg")
             source="attach://"+name
         item={"type":"photo","media":source}
-        if index==0:item["caption"]="\n".join(seeds)
+        if index==0:item["caption"]=((job["lote_label"]+"\n") if job.get("lote_label") else "")+"\n".join(seeds)
         media.append(item)
     args={"chat_id":job["chat"],"media":media}
     if files:args["_files"]=files
@@ -473,6 +485,10 @@ def deliver_album(key,job,previews=None):
 
 def deliver(key,job,raw=None,previews=None):
     result=job["result"]
+    if result.get("lote"):
+        import sys
+        from shared_lote_telegram import finish_lote
+        return finish_lote(sys.modules[__name__],key,job)
     if len(result.get("images",[]))>1:
         if job.get("status")=="delivery_unknown":
             raise RuntimeError("Consultar entrega pendiente del álbum antes de reenviar")
@@ -532,6 +548,8 @@ def deliver(key,job,raw=None,previews=None):
                     job["delivery_method"]="gallery_notice"
             else:
                 args={"chat_id":job["chat"],"caption":str(result.get("seed_string",result.get("seed"))),"reply_markup":markup}
+                if job.get("lote_label"):
+                    args["caption"]=job["lote_label"]+"\n"+args["caption"]
                 if job.get("source_message_id"):
                     args["reply_parameters"]={"message_id":job["source_message_id"],"allow_sending_without_reply":True}
                 if file_id:args["document"]=file_id
@@ -779,3 +797,7 @@ def register(app,image):
     telegram_diagnostics=app.function(image=image,region="eu-west",secrets=credentials,cpu=.5,memory=1024)(telegram_diagnostics)
     telegram_redeliver=app.function(image=image,region="eu-west",secrets=credentials,cpu=.5,memory=1024,scaledown_window=2,timeout=180,retries=0)(telegram_redeliver)
     telegram_network_diagnostics=app.function(image=image,region="eu-west",secrets=credentials,cpu=.25,memory=256,scaledown_window=2,timeout=90)(telegram_network_diagnostics)
+
+
+def bot_token():
+    return os.environ["TELEGRAM_KREA2_BOT_TOKEN"]

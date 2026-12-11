@@ -69,6 +69,15 @@ class R2Store:
         public = settings["public_base"]
         return {"status": "uploaded", "url": f"{public}/{key}" if public else None}
 
+    def upload_manifest(self, key, document):
+        try:
+            if self._get_client() is None:return {"status":"failed","error":"R2_CREDENTIALS_MISSING"}
+            self.client.put_object(Bucket=config.r2_settings()["bucket"], Key=key,
+                Body=json.dumps(document,ensure_ascii=False).encode(),ContentType="application/json")
+            public=config.r2_settings()["public_base"]
+            return {"status":"uploaded","url":f"{public}/{key}" if public else None}
+        except Exception as exc:return {"status":"failed","error":type(exc).__name__}
+
     def update_metadata(self, metadata):
         try:
             if self._get_client() is None:return {"status":"failed","error":"R2_CREDENTIALS_MISSING"}
@@ -111,8 +120,14 @@ def stage_result(result: dict, request: dict, job_id: str) -> dict:
     encoding_seconds = round(time.perf_counter() - started, 4)
     digest = hashlib.sha256(raw).hexdigest()
     day = metadata["created_at_utc"][:10].replace("-", "/")
+    lote=request.get("_lote")
+    if lote:
+        import re
+        if not re.fullmatch(r"[a-z0-9-]+/lotes/\d{2}-\d{2}-\d{4}_[0-9a-f]{12}",lote["prefix"]):
+            raise ValueError("Prefijo de lote inválido")
+        metadata["lote"]=copy.deepcopy(lote)
     metadata.update(filename=image.name, sha256=digest, size_bytes=len(raw),
-                    r2={"status": "pending", "key": f"moss/{day}/{image.name}"})
+                    r2={"status": "pending", "key": (f"{lote['prefix']}/{image.name}" if lote else f"moss/{day}/{image.name}")})
     metadata["delivery"] = {"encoding_seconds": encoding_seconds,
                             "note": "Las métricas de entrega y hash se añaden al manifiesto después de codificar"}
     atomic_write(image, raw)
