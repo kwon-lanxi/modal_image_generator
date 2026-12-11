@@ -62,8 +62,8 @@ class GenerateRequest(BaseModel):
     @classmethod
     def valid_weights(cls, values: dict[str, float]) -> dict[str, float]:
         for name, weight in values.items():
-            if not name.strip() or len(name) > 512 or not math.isfinite(weight) or abs(weight) > 2:
-                raise ValueError("LoRA inválida: usar un ID exacto y peso entre -2 y 2")
+            if not name.strip() or len(name) > 512 or not math.isfinite(weight) or abs(weight) > 1000:
+                raise ValueError("LoRA inválida: usar un ID exacto y peso entre -1000 y 1000")
         return values
 
     @model_validator(mode="after")

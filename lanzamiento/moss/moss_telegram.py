@@ -117,7 +117,7 @@ def api(method,path,**kwargs):
     if path=="/outputs":return Result(reader.read.remote("outputs",{"limit":int(query.get("limit",[100])[0])}))
     if path=="/serve_image":
         data=reader.read.remote("file",{"filename":query["filename"][0]})
-        return Result(content=data["bytes"],mime="application/json" if data["suffix"]==".json" else "image/png")
+        return Result(content=data["bytes"],mime={".json":"application/json",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp":"image/webp"}.get(data["suffix"],"image/png"))
     if path.startswith("/records/"):
         jobid=path.split("/")[2]
         if path.endswith("/progress"):
@@ -381,17 +381,17 @@ def notify_progress(job,event):
         job["last_edit"]=now
 
 
-def notify_complete(key,result,raw=None):
+def notify_complete(key,result,raw=None,previews=None):
     job=state("get","job:"+key)
     if not job:return
     job.update(status="result",result=result);state("put","job:"+key,job)
-    deliver(key,job,raw)
+    deliver(key,job,raw,previews=previews)
 
 
 ALBUM_IMAGE_LIMIT_BYTES=5_000_000
 
 
-def deliver_album(key,job):
+def deliver_album(key,job,previews=None):
     """Photo gallery; originals, metadata and recipes remain in Volume/R2."""
     from urllib.parse import quote
     result=job["result"]
@@ -406,6 +406,20 @@ def deliver_album(key,job):
         from PIL import Image, ImageOps
         def prepare(image):
             started=time.perf_counter()
+            preview=image.get("preview") or {}
+            if preview.get("filename"):
+                try:
+                    import hashlib
+                    cached_raw=(previews or {}).get(image["filename"])
+                    if cached_raw is None:
+                        cached_raw=api("GET","/serve_image?filename="+quote(preview["filename"],safe="")).content
+                    if not cached_raw.startswith(b"\xff\xd8") or hashlib.sha256(cached_raw).hexdigest()!=preview.get("sha256"):
+                        raise ValueError("Invalid cached preview")
+                    print(json.dumps({"event":"telegram.album.prepare","cached_preview":True,
+                                      "upload_bytes":len(cached_raw),"seconds":round(time.perf_counter()-started,3)}))
+                    return cached_raw
+                except Exception as exc:
+                    print(json.dumps({"event":"telegram.preview.fallback","error":type(exc).__name__}))
             raw=api("GET","/serve_image?filename="+quote(image["filename"],safe="")).content
             with Image.open(BytesIO(raw)) as original:
                 photo=ImageOps.exif_transpose(original).convert("RGB")
@@ -460,14 +474,14 @@ def deliver_album(key,job):
     return True
 
 
-def deliver(key,job,raw=None):
+def deliver(key,job,raw=None,previews=None):
     result=job["result"]
     if len(result.get("images",[]))>1:
         if job.get("status")=="delivery_unknown":
             raise RuntimeError("Consultar entrega pendiente del álbum antes de reenviar")
         # Older partial deliveries must continue individually, avoiding duplicates.
         partial=any(state("get","job:"+key+"_"+str(i)) for i in range(len(result["images"])))
-        if not partial and deliver_album(key,job):
+        if not partial and deliver_album(key,job,previews=previews):
             return
         for index,image in enumerate(result["images"]):
             child_key=key+"_"+str(index)
@@ -641,7 +655,7 @@ def telegram_web():
         auth(request);raw=await request.body()
         if len(raw)>4096:raise HTTPException(413)
         data=json.loads(raw);name=data.get("alias","");weight=float(data.get("weight",.8))
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}",name) or not math.isfinite(weight) or abs(weight)>2:raise HTTPException(400,"Alias/peso inválido")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}",name) or not math.isfinite(weight) or abs(weight)>1000:raise HTTPException(400,"Alias/peso inválido")
         entries=await __import__('asyncio').to_thread(lora_catalog)
         if data.get("id") not in {x["id"] for x in entries}:raise HTTPException(400,"Archivo no encontrado")
         # Serialized read/merge happens inside State (not in concurrent HTTP handlers).

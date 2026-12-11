@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from . import VERSION, config
 from .files import describe, resolve, safe_relative
 from .logging_utils import JobLog
+from .telemetry import SamplerMetrics, precision_audit
 
 
 def batch_noise(latent,seeds,prepare_noise):
@@ -120,9 +121,10 @@ class Engine:
                 torch.cuda.synchronize()
             latent,noise=batch_noise(latent,request.get("seeds",[request["seed"]]),comfy.sample.prepare_noise)
             def progress(step, x0, x, total):
+                step_seconds=sampling_metrics.step()
                 log.event("sampling.progress", stage="sampling", step=step + 1, total=total,
-                          percent=round(100 * (step + 1) / total, 1))
-            with log.stage("sampling", timings):
+                          percent=round(100 * (step + 1) / total, 1), step_wall_seconds=step_seconds)
+            with log.stage("sampling", timings), SamplerMetrics(model) as sampling_metrics:
                 from .acceleration import PRESETS
                 acceleration=PRESETS.get(request.get("acceleration"),{})
                 if request.get("idm_assets"):
@@ -143,6 +145,7 @@ class Engine:
                     def upscale_progress(index,stage):
                         log.event("upscale.progress",stage="flow_upscale",image=index+1,total=request["n"],pass_index=stage+1,scale=request["upscale"])
                     samples,upscale_metadata=upscale_batch(samples,request["seeds"],request["upscale"],resolve(request["flow_asset"]["id"],"upscaler"),upscale_progress)
+            log.event("sampling.metrics",**sampling_metrics.stats)
             with log.stage("decode", timings):
                 if request["use_tiled_vae"] or request.get("upscale",1)>1:
                     # MOSS latent downscale=16; native VAE converts tile pixels to latent tiles.
@@ -157,9 +160,11 @@ class Engine:
                 raise RuntimeError("La imagen contiene NaN/Inf; revisar precisión/LoRAs")
             with log.stage("transfer_cpu", timings):
                 pixels = (image.clamp(0, 1) * 255).round().to(torch.uint8).cpu().contiguous()
-                raw = pixels[0].numpy().tobytes()
+                raw = pixels[0].numpy().tobytes() if request.get("n",1)==1 else b""
+            with log.stage("pack_cpu_bytes", timings):
+                batch_raw=[p.numpy().tobytes() for p in pixels] if request.get("n",1)>1 else []
             timings["gpu_method_total"] = round(time.perf_counter() - started, 4)
-        return {"batch_pixels":[p.numpy().tobytes() for p in pixels] if request.get("n",1)>1 else [], "pixels": raw, "width": int(pixels.shape[2]), "height": int(pixels.shape[1]),
+        return {"batch_pixels":batch_raw, "pixels": raw, "width": int(pixels.shape[2]), "height": int(pixels.shape[1]),
                 "channels": int(pixels.shape[-1]), "timing": timings, "events": log.records,
                 "metadata": {"generation_started_at_utc": started_at,
                     "generation_finished_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -173,6 +178,9 @@ class Engine:
                     "turbo":request.get("turbo",False), "turbo12":request.get("turbo12",False),
                     "superturbo":request.get("superturbo",False),
                     "turbo_implementation":"data-archetype/moss_image_base_dmd2@8step" if request.get("turbo") else "anyMODE/moss-image-12step-turbo-lora@12step" if request.get("turbo12") else "akhaliq-2ded95c37a029360245926fe72e475e30039bbfb" if request.get("superturbo") else None,
+                    "sampling_metrics":sampling_metrics.stats,"precision_audit":precision_audit(model),
+                    "progress_metrics":{"publish_seconds":round(log.sink_seconds,6),"publish_calls":log.sink_calls},
+                    "pixel_payload_bytes":len(raw)+sum(map(len,batch_raw)),
                     "peak_vram_bytes": torch.cuda.max_memory_allocated(),
                     "rss_bytes": __import__("psutil").Process().memory_info().rss}}
 
